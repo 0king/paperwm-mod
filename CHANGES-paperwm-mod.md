@@ -535,6 +535,39 @@ transition, epsilon, NaN). `tests/tiling-animation.test.js` (shell session) —
 `layout()` zero-work-area abort settles. `make test` passes (148/148 plain-gjs
 tests; the new suite runs in a GNOME Shell session).
 
+## 21) Live alt-tab: same-window selection leaves the window hidden behind the selection overlay
+
+**Problem (reported 2026-12-02, GNOME Shell 50.1/Wayland, span mode, primary
+at x=1920 with a secondary to its left):** pressing `live-alt-tab`
+(`Super+Tab`/`Alt+Tab`) and releasing on the already-active window made the
+window content disappear; only the accent-coloured `paperwm-selection`
+rectangle (Yaru's `.tile-preview`, window-sized) remained. Focusing another
+window brought it back.
+
+**Mechanism:** `LiveAltTab._select()` positioned its preview clone at
+`Tiling.ensuredX(to, space) + space.monitor.x`. `ensuredX()` returns Space
+coordinates, and in span mode the Space origin is the monitors bounding box
+(`getMonitorsBoundingBox().x`), not the primary monitor. With the primary at
+x=1920 and the bounding box starting at 0, the clone was shifted another
+1920px, often off-screen. `_onDestroy()` copies that x onto the real
+`WindowActor` (`actor.x = this.clone.x`). For a different window the viewport
+animation is still running when the copy happens, so the later `moveDone()`
+shows the actor at its correct frame position; for the already-active window
+`move_to()` early-returns and `moveDone()` runs immediately, leaving the
+visible actor at the wrong x. The Space clone (which owns the selection
+widget) stays at the correct position, producing "window gone, overlay
+remains".
+
+**Fix:** new pure `Lib.previewCloneX()` chooses the Space origin correctly
+(monitors bounding-box x in span mode, monitor x otherwise) and applies the
+frame→actor shadow offset; `liveAltTab.js` uses it. Also guards a missing
+`space`. No schema/setting change.
+
+**Tests:** `tests/lib.test.js` — `Lib.previewCloneX` (non-span monitor
+origin, span bounding-box origin with the primary right of the secondary,
+negative bounding-box origin, missing-origin fallback). `make test` passes
+153/153.
+
 ## Kill-switches & rollback
 
 - Span mode: `tiling.js:52` `SPAN_ALL_MONITORS = true → false` restores upstream per-monitor Spaces without reverting other fixes (overview/patches guards are span-conditional).

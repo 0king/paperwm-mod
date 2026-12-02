@@ -6,7 +6,7 @@ import GObject from 'gi://GObject';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as AltTab from 'resource:///org/gnome/shell/ui/altTab.js';
 
-import { Settings, Keybindings, Tiling, Scratch, Utils } from './imports.js';
+import { Settings, Keybindings, Tiling, Scratch, Utils, Lib } from './imports.js';
 import { Easer } from './utils.js';
 
 let switcherSettings;
@@ -131,9 +131,19 @@ export const LiveAltTab = GObject.registerClass(
             clone.position = actor.position;
 
             let space = Tiling.spaces.spaceOfWindow(to);
-            if (space.indexOf(to) !== -1) {
-                clone.x = Tiling.ensuredX(to, space) + space.monitor.x;
-                clone.x -= frame.x - actor.x;
+            if (space && space.indexOf(to) !== -1) {
+                // `ensuredX` is Space-relative: anchored on the monitors
+                // bounding box in span mode, on the Space's monitor otherwise.
+                // Rebase with the same origin or the preview (and the real
+                // WindowActor it is later synced to) lands off-screen by the
+                // primary-monitor offset. See Lib.previewCloneX.
+                clone.x = Lib.previewCloneX(
+                    Tiling.ensuredX(to, space),
+                    Tiling.spaces.spanAllMonitors,
+                    Tiling.getMonitorsBoundingBox(),
+                    space.monitor,
+                    frame.x,
+                    actor.x);
             }
 
             this.clone = clone;

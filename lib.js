@@ -120,6 +120,40 @@ export function settleCoordinate(current, target, transitioning, epsilon = 0.5) 
 }
 
 /**
+ * Stage x for the live window-switcher's preview clone.
+ *
+ * `ensuredX` is expressed in Space coordinates. A Space is anchored on the
+ * monitors bounding box in span mode, but on its own monitor otherwise. The
+ * preview must be rebased with the *same* origin: using `monitor.x` in span
+ * mode adds the primary-monitor offset on top of an already span-relative x
+ * (e.g. a window on a primary at x=1920 is moved another 1920px right, often
+ * off-screen). The live switcher later copies this x onto the real
+ * WindowActor, which is why the window itself disappeared while only the
+ * PaperWM selection overlay stayed behind.
+ *
+ * @param {number} ensuredX Window x in Space coordinates.
+ * @param {boolean} spanAllMonitors Whether Spaces span every monitor.
+ * @param {{x: number}|null} boundingBox Monitors bounding box (span origin).
+ * @param {{x: number}|null} monitor Space monitor (non-span origin).
+ * @param {number} frameX Meta.Window frame x in stage coordinates.
+ * @param {number} actorX WindowActor x in stage coordinates.
+ * @returns {number} Stage x for the preview clone.
+ */
+export function previewCloneX(
+    ensuredX,
+    spanAllMonitors,
+    boundingBox,
+    monitor,
+    frameX,
+    actorX
+) {
+    const originX = spanAllMonitors
+        ? boundingBox?.x ?? 0
+        : monitor?.x ?? 0;
+    return ensuredX + originX - (frameX - actorX);
+}
+
+/**
  * Compute the usable rectangle for a horizontal strip spanning several
  * monitors, relative to `boundingBox` origin.
  *

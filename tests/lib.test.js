@@ -245,6 +245,39 @@ describe('Lib.computeSpanWorkArea', () => {
     });
 });
 
+describe('Lib.previewCloneX', () => {
+    // Real-world layout from the bug report: primary (HDMI-1) on the right
+    // at x=1920, secondary (eDP-1) on the left at x=0. The span origin is 0.
+    const bbRightPrimary = { x: 0, y: 0, width: 3840, height: 1080 };
+    const primaryRight = { x: 1920, y: 0, width: 1920, height: 1080 };
+
+    it('uses the monitor origin for non-span Spaces', () => {
+        // Space x 100 -> stage frame x 2020; actor is 10px left of the frame.
+        eq(Lib.previewCloneX(100, false, bbRightPrimary, primaryRight, 2020, 2010),
+            2010);
+    });
+
+    it('uses the bounding-box origin in span mode (primary right of secondary)', () => {
+        // Space x 2000 is already stage x 2000 because the span starts at 0.
+        // The old code added monitor.x (1920) and moved the window to 3920.
+        eq(Lib.previewCloneX(2000, true, bbRightPrimary, primaryRight, 2000, 1990),
+            1990);
+    });
+
+    it('uses a negative bounding-box origin when the secondary is left of primary', () => {
+        // Secondary at -1920, primary at 0: span x 100 -> stage x -1820.
+        const bbLeftSecondary = { x: -1920, y: 0, width: 3840, height: 1080 };
+        const primaryLeft = { x: 0, y: 0, width: 1920, height: 1080 };
+        eq(Lib.previewCloneX(100, true, bbLeftSecondary, primaryLeft, -1820, -1830),
+            -1830);
+    });
+
+    it('falls back to 0 when the origin is missing', () => {
+        eq(Lib.previewCloneX(100, true, null, null, 100, 100), 100);
+        eq(Lib.previewCloneX(100, false, null, null, 100, 100), 100);
+    });
+});
+
 describe('Lib.settleCoordinate', () => {
     it('snaps a stranded coordinate when no transition is running', () => {
         eq(Lib.settleCoordinate(320, 0, false),
