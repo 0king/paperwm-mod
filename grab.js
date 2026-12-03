@@ -6,7 +6,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import { Settings, Utils, Tiling, Navigator, Scratch, Gestures } from './imports.js';
+import { Settings, Utils, Lib, Tiling, Navigator, Scratch, Gestures } from './imports.js';
 import { DispatcherMode, Easer } from './utils.js';
 
 export let grabbed = false;
@@ -25,6 +25,7 @@ function setCursorGrabbing(cursorType) {
 }
 
 let dragDriftTimeout;
+let staleGrabTimeout;
 export function enable() {
 
 }
@@ -33,6 +34,86 @@ export function disable() {
     grabbed = null;
     Utils.timeout_remove(dragDriftTimeout);
     dragDriftTimeout = null;
+    Utils.timeout_remove(staleGrabTimeout);
+    staleGrabTimeout = null;
+}
+
+/**
+ * Release every piece of global state a grab owns. Safe to call more than once
+ * and after a partially completed end(): a window can disappear mid-drag (tab
+ * tear-off), so cleanup must not depend on the drag body finishing.
+ */
+export function forceCleanup() {
+    grabbed = null;
+    Utils.timeout_remove(dragDriftTimeout);
+    dragDriftTimeout = null;
+    Utils.timeout_remove(staleGrabTimeout);
+    staleGrabTimeout = null;
+    Tiling.setInGrab(false);
+    // Each teardown step is independent: a dying window must not leave the
+    // other resources (modal grab, navigator, cursor) stuck.
+    try {
+        Navigator.abortDispatching();
+    } catch (e) {
+        console.error("PaperWM: dispatcher cleanup failed", e);
+    }
+    try {
+        Navigator.finishNavigation(true);
+    } catch (e) {
+        console.error("PaperWM: navigator cleanup failed", e);
+    }
+    setCursorGrabbing(false);
+}
+
+/**
+ * A client-side drag (e.g. tearing a Brave tab into a new window) can swallow
+ * the button-release-event that normally ends a PaperWM grab. Watch for the
+ * pointer button going up and end the grab anyway, so inGrab/navigating and
+ * the dispatcher cannot stay stuck with the real window actors hidden.
+ *
+ * @param {MoveGrab} grab
+ */
+function armStaleGrabCheck(grab) {
+    Utils.timeout_remove(staleGrabTimeout);
+    staleGrabTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        if (!grabbed || grab._ended) {
+            staleGrabTimeout = null;
+            return GLib.SOURCE_REMOVE;
+        }
+
+        // A keyboard move has no button held by design; its grab-op-end is the
+        // authoritative cleanup signal. Don't retire it just for lacking a
+        // button, or a long keyboard move would be cut short.
+        if (grab.type === Meta.GrabOp.KEYBOARD_MOVING) {
+            return GLib.SOURCE_CONTINUE;
+        }
+
+        const mods = Utils.getModiferState();
+        const buttonUp = Lib.shouldEndGrab({
+            claimed: true,
+            mods,
+            primaryButtonMask: Clutter.ModifierType.BUTTON1_MASK,
+        });
+        // If Mutter ended the grab a while ago, clean up even when Clutter's
+        // button state looks stuck. On supported shells (45+) grab-op-end is
+        // only emitted on a real release, so this cannot cut a live drag short.
+        const mutterGraceExpired = grab._mutterEnded &&
+            Date.now() - grab._mutterEndedAt > 750;
+        if (buttonUp || mutterGraceExpired) {
+            console.warn("PaperWM: ending stale grab - mutter grab ended or button released");
+            try {
+                grab.end();
+            } catch (e) {
+                console.error("PaperWM: failed to end stale grab", e);
+                forceCleanup();
+            }
+            staleGrabTimeout = null;
+            return GLib.SOURCE_REMOVE;
+        }
+
+        // Button still down: this is a real drag, keep watching.
+        return GLib.SOURCE_CONTINUE;
+    });
 }
 
 /**
@@ -68,6 +149,11 @@ export class MoveGrab {
             Scratch.isScratchWindow(metaWindow));
 
         this.dndTargets = [];
+
+        // Set by tiling.grabEnd() when Mutter reports the grab is over. Used by
+        // the stale-grab watchdog as a button-state-independent cleanup signal.
+        this._mutterEnded = false;
+        this._mutterEndedAt = 0;
     }
 
     begin({ center } = {}) {
@@ -125,6 +211,30 @@ export class MoveGrab {
         this.signals.connect(global.display, "window-entered-monitor",
             this.beginDnD.bind(this)
         );
+
+        // A client-side drag (Brave tab tear-off) can consume the release
+        // before it reaches spaceContainer. Catch it at the stage as a fallback.
+        this.signals.connect(global.stage, 'captured-event', (_stage, event) => {
+            if (this._ended) {
+                return Clutter.EVENT_PROPAGATE;
+            }
+            const type = event.type();
+            if (type === Clutter.EventType.BUTTON_RELEASE ||
+                type === Clutter.EventType.TOUCH_END) {
+                // Defer so we don't tear down the grab inside event delivery.
+                Utils.later_add(Meta.LaterType.IDLE, () => {
+                    try {
+                        this.end();
+                    } catch (e) {
+                        console.error("PaperWM: grab release cleanup failed", e);
+                        forceCleanup();
+                    }
+                });
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+
+        armStaleGrabCheck(this);
 
         this.scrollAnchor = x;
         space.startAnimate();
@@ -435,11 +545,19 @@ export class MoveGrab {
     }
 
     end() {
+        if (this._ended) {
+            return;
+        }
+        this._ended = true;
         grabbed = null;
         Utils.timeout_remove(dragDriftTimeout);
+        Utils.timeout_remove(staleGrabTimeout);
+        staleGrabTimeout = null;
         console.debug("#grab", "end");
-        this.signals.destroy();
-        this.signals = null;
+        if (this.signals) {
+            this.signals.destroy();
+            this.signals = null;
+        }
 
         let metaWindow = this.window;
         let actor = metaWindow.get_compositor_private();
@@ -557,12 +675,9 @@ export class MoveGrab {
 
         // // Make sure the window is on the correct workspace.
         // // If the window is transient this will take care of its parent too.
-        Tiling.setInGrab(false);
-        if (this.dispatcher) {
-            Navigator.dismissDispatcher(DispatcherMode.POINTER);
-        }
-
-        setCursorGrabbing(false);
+        // forceCleanup() is idempotent and also restores navigator state, which
+        // a swallowed button-release would otherwise leave blocking moveDone().
+        forceCleanup();
 
         /**
          * Gnome 44 removed the ability to manually end_grab_op.

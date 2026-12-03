@@ -2654,7 +2654,11 @@ border-radius: ${borderWidth}px;
 
         this.signals.connect(this.background, 'button-press-event',
             (_actor, _event) => {
-                if (inGrab) {
+                // A stale grab whose button is already up must not disable the
+                // click self-repair below: finishNavigation() is what restores
+                // the real window actors after a swallowed release. See
+                // bugs/bugs.md §7.
+                if (inGrab && (Utils.getModiferState() & Clutter.ModifierType.BUTTON1_MASK)) {
                     return;
                 }
 
@@ -5509,16 +5513,30 @@ export function move_to(space, metaWindow, options = {}) {
 }
 
 export function grabBegin(metaWindow, type) {
+    // A client-side drag (e.g. tearing a Brave tab into a new window) can
+    // swallow the button-release that ends a previous grab. A new grab-op-begin
+    // means that grab is over: retire it so its navigator and dispatcher cannot
+    // stay alive and keep the real window actors hidden. See bugs/bugs.md §7.
+    if (inGrab && (inGrab.window !== metaWindow || !Grab.grabbed)) {
+        try {
+            inGrab.end();
+        } catch (e) {
+            console.error("PaperWM: failed to retire stale grab", e);
+            Grab.forceCleanup();
+        }
+        inGrab = false;
+    }
+
     switch (type) {
     case Meta.GrabOp.COMPOSITOR:
     case Meta.GrabOp.FRAME_BUTTON:
         // Don't handle pushModal grabs and SCD button (close/minimize/etc.) grabs
         break;
     case Meta.GrabOp.KEYBOARD_MOVING:
-        inGrab = new Grab.MoveGrab(metaWindow, type);
         if (!isTiled(metaWindow)) {
             return;
         }
+        inGrab = new Grab.MoveGrab(metaWindow, type);
 
         // NOTE: Keyboard grab moves the cursor, but it happens after grab
         // signals have run. Simply delay the dnd so it will get the correct
@@ -5567,11 +5585,53 @@ export function grabBegin(metaWindow, type) {
 }
 
 export function grabEnd(_metaWindow, _type) {
-    if (!inGrab || inGrab.dnd || inGrab.grabbed)
+    if (!inGrab) {
         return;
+    }
 
-    inGrab.end();
-    inGrab = false;
+    inGrab._mutterEnded = true;
+    inGrab._mutterEndedAt = Date.now();
+    const claimed = !!(inGrab.dnd || Grab.grabbed);
+    const endGrab = () => {
+        if (!inGrab) {
+            return;
+        }
+
+        // A keyboard move has no button held, so grab-op-end is authoritative.
+        // A pointer grab survives an early grab-op-end while the button is still
+        // down; once it is up the drag is over and a torn-off tab can swallow the
+        // button-release that normally ends it, so clean up here instead.
+        const keyboardGrab = inGrab.type === Meta.GrabOp.KEYBOARD_MOVING;
+        if (!keyboardGrab && !Lib.shouldEndGrab({
+            claimed: !!(inGrab.dnd || Grab.grabbed),
+            mods: Utils.getModiferState(),
+            primaryButtonMask: Clutter.ModifierType.BUTTON1_MASK,
+        })) {
+            return;
+        }
+
+        const grab = inGrab;
+        inGrab = false;
+        try {
+            grab.end();
+        } catch (e) {
+            console.error("PaperWM: grab end failed", e);
+            Grab.forceCleanup();
+        }
+    };
+
+    if (!claimed) {
+        endGrab();
+        return;
+    }
+
+    // Mutter can emit grab-op-end before Clutter has updated the pointer button
+    // state, so re-check on the next idle and shortly after as a fallback.
+    Utils.later_add(Meta.LaterType.IDLE, endGrab);
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+        endGrab();
+        return GLib.SOURCE_REMOVE;
+    });
 }
 
 /**

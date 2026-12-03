@@ -328,3 +328,31 @@ describe('Lib.zip', () => {
         // Not part of branch scope; skip here.
     });
 });
+
+describe('Lib.shouldEndGrab', () => {
+    // Clutter.ModifierType.BUTTON1_MASK is bit 8.
+    const primary = 1 << 8;
+    const shift = 1 << 0;
+
+    it('ends a grab PaperWM never claimed', () => {
+        eq(Lib.shouldEndGrab({ claimed: false, mods: primary, primaryButtonMask: primary }), true);
+    });
+
+    it('keeps a claimed grab alive while the button is held', () => {
+        eq(Lib.shouldEndGrab({ claimed: true, mods: primary, primaryButtonMask: primary }), false);
+    });
+
+    it('ends a claimed grab once the button is released', () => {
+        eq(Lib.shouldEndGrab({ claimed: true, mods: 0, primaryButtonMask: primary }), true);
+    });
+
+    it('ignores unrelated modifier bits when deciding', () => {
+        eq(Lib.shouldEndGrab({ claimed: true, mods: shift, primaryButtonMask: primary }), true);
+        eq(Lib.shouldEndGrab({ claimed: true, mods: primary | shift, primaryButtonMask: primary }), false);
+    });
+
+    it('defaults to unclaimed with no modifier bits', () => {
+        eq(Lib.shouldEndGrab(), true);
+        eq(Lib.shouldEndGrab({ claimed: true }), true);
+    });
+});

@@ -568,6 +568,39 @@ origin, span bounding-box origin with the primary right of the secondary,
 negative bounding-box origin, missing-origin fallback). `make test` passes
 153/153.
 
+## 22) Stuck grab after tab tear-off: clicks stop changing focus
+
+**Problem (reported 2026-12-02, GNOME Shell 50.1/Wayland, span mode):**
+dragging a Brave tab into a new window made every subsequent click fail to
+change focus; `switch-left`/`switch-right` with the keyboard restored clicking
+immediately. See `bugs/bugs.md` §7.
+
+**Mechanism:** `MoveGrab` owns a modal dispatcher, a `Navigator` and hidden
+real `WindowActor`s. Its cleanup depends on a `button-release-event` on
+`spaceContainer`, while `grabEnd()` bailed on `inGrab.dnd`/`Grab.grabbed`. A
+client-side tab tear-off can swallow that release, so `inGrab`, `navigating`
+and `_blockAnimations` stayed set; `moveDone()` then never restored the actors
+and the background click self-repair was disabled by `if (inGrab) return;`.
+
+**Fix:**
+- New pure `Lib.shouldEndGrab()` — a claimed grab survives `grab-op-end` only
+  while the primary button is held; unit-tested in `tests/lib.test.js`.
+- `tiling.js grabEnd()` re-checks on idle + 150 ms instead of bailing, and
+  retires a stale grab at the next `grab-op-begin`. Keyboard moves are exempt
+  from the button check.
+- `grab.js MoveGrab`: stage-level `captured-event` release fallback, idempotent
+  `end()`, and a 250 ms watchdog that ends a grab once the button is up.
+- `Grab.forceCleanup()` + `Navigator.abortDispatching()` provide a single,
+  repeatable teardown of `inGrab`, `grabbed`, the dispatcher/Navigator,
+  `_blockAnimations` and the cursor — also used when `end()` throws.
+- Background clicks no longer skip `Navigator.finishNavigation()` just because
+  a stale grab exists with no button held.
+- No schema/setting change.
+
+**Tests:** `tests/lib.test.js` (`Lib.shouldEndGrab`, 5 cases). `make test`
+passes 158/158 in plain gjs; the event-driven grab path requires a live GNOME
+Shell session (`nix run .#vm`) and is not covered by the plain-gjs suites.
+
 ## Kill-switches & rollback
 
 - Span mode: `tiling.js:52` `SPAN_ALL_MONITORS = true → false` restores upstream per-monitor Spaces without reverting other fixes (overview/patches guards are span-conditional).

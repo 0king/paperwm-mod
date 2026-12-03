@@ -546,6 +546,18 @@ export function dismissDispatcher(mode) {
     }
 }
 
+/**
+ * Force-destroy the dispatcher and its navigator regardless of which modes
+ * are set. Used when a grab is retired after its button-release was swallowed
+ * (e.g. a tab torn into a new window), where a mode-XOR dismiss would leave a
+ * modal grab and a navigator alive forever.
+ */
+export function abortDispatching() {
+    if (dispatcher) {
+        dispatcher.destroy();
+    }
+}
+
 export function preview_navigate(meta_window, space, { _display, _screen, binding }) {
     let tabPopup = getActionDispatcher(DispatcherMode.KEYBOARD);
     tabPopup.show(binding.is_reversed(), binding.get_name(), binding.get_mask());

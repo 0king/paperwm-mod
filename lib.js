@@ -211,3 +211,21 @@ export function computeSpanWorkArea(
         height: Math.max(0, bottom - top - verticalMargin - verticalMarginBottom),
     };
 }
+
+/**
+ * Decide whether a grab that Mutter reported as ended should be torn down.
+ *
+ * PaperWM intentionally keeps its own grab alive after a `grab-op-end` while
+ * the pointer button is still held: it calls `end_grab_op()` itself on older
+ * GNOME versions, and during drag-and-drop it owns the pointer until the drop.
+ * A client-side drag (e.g. tearing a Brave tab into a new window) can swallow
+ * the `button-release-event` that normally ends PaperWM's grab, leaving
+ * `inGrab`/`navigating` stuck and the real window actors hidden. Once the
+ * button is up the drag is over, so the grab must be ended here instead.
+ *
+ * @param {{claimed: boolean, mods: number, primaryButtonMask: number}} state
+ * @returns {boolean} true when the grab should be ended
+ */
+export function shouldEndGrab({ claimed = false, mods = 0, primaryButtonMask = 0 } = {}) {
+    return !claimed || !(mods & primaryButtonMask);
+}
